@@ -121,8 +121,10 @@ class FitFlowApp {
       document.getElementById("targetWeight").value,
     );
     const activityLevel = document.getElementById("activityLevel").value;
+    const age = parseInt(document.getElementById("age").value);
+    const sex = document.getElementById("sex").value;
 
-    if (!weight || !height || !targetWeight || !activityLevel) {
+    if (!weight || !height || !targetWeight || !activityLevel || !age || !sex) {
       showToast("Please fill in all fields! 📋");
       return;
     }
@@ -130,13 +132,17 @@ class FitFlowApp {
     const dailyCalories = storage.calculateDailyCalories(
       weight,
       height,
-      30,
+      age,
       activityLevel,
+      sex,
+      targetWeight,
     );
     storage.setProfile({
       weight,
       height,
       targetWeight,
+      age,
+      sex,
       activityLevel,
       dailyCalories,
       setupDate: new Date().toISOString(),

@@ -101,11 +101,16 @@ class StorageManager {
         return this.getProfile() !== null;
     }
 
-    calculateDailyCalories(weight, height, age, activityLevel) {
-        // Mifflin-St Jeor Formula (BMR)
-        // Assuming average age of 30 for simplicity
-        const bmr = 10 * weight + 6.25 * height - 5 * 30 + 5;
-        
+    /**
+     * Daily calorie target.
+     * BMR: Mifflin-St Jeor  (men +5, women −161)
+     * TDEE = BMR × activity multiplier
+     * Goal from target weight: lose → −500 kcal, gain → +300 kcal,
+     * never below a safe floor (1500 men / 1200 women).
+     */
+    calculateDailyCalories(weight, height, age, activityLevel, sex = 'male', targetWeight = weight) {
+        const bmr = 10 * weight + 6.25 * height - 5 * age + (sex === 'female' ? -161 : 5);
+
         const activityMultipliers = {
             sedentary: 1.2,
             light: 1.375,
@@ -113,9 +118,15 @@ class StorageManager {
             active: 1.725,
             veryactive: 1.9
         };
-        
+
         const multiplier = activityMultipliers[activityLevel] || 1.55;
-        return Math.round(bmr * multiplier);
+        let calories = bmr * multiplier;
+
+        if (targetWeight < weight - 0.5) calories -= 500;
+        else if (targetWeight > weight + 0.5) calories += 300;
+
+        const floor = sex === 'female' ? 1200 : 1500;
+        return Math.round(Math.max(calories, floor));
     }
 
     // ==================== DAILY DATA ====================
@@ -324,47 +335,48 @@ class StorageManager {
 
     // ==================== STREAK ====================
 
+    /**
+     * Streak = consecutive days (ending today or yesterday) on which all three
+     * goals were met. Computed from the stored daily history every time, so it
+     * can't get stuck. (The old version stamped "today" on the first page load
+     * of the day — before any goal was met — and then never counted that day.)
+     * Today only adds to the streak once it is complete; an unfinished today
+     * does not break it.
+     */
     calculateStreak(calorieGoal) {
-        let streak = this.get('currentStreak', 0);
-        const bestStreak = this.get('bestStreak', 0);
-        let lastStreakDate = this.get('lastStreakDate', null);
-        
-        const today = this.getTodayKey();
-        const yesterday = new Date();
-        yesterday.setDate(yesterday.getDate() - 1);
-        const yesterdayKey = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`;
-        
-        // Check if streak should continue
-        if (lastStreakDate !== today) {
-            const streakRequirements = this.checkStreakRequirements(calorieGoal);
-            
-            if (lastStreakDate === yesterdayKey && streakRequirements.allMet) {
-                // Streak continues
-                streak++;
-            } else if (lastStreakDate !== yesterdayKey && streakRequirements.allMet) {
-                // New streak starts
-                streak = 1;
-            } else {
-                // Streak broken
-                streak = 0;
-            }
-            
-            if (streak > bestStreak) {
-                this.set('bestStreak', streak);
-            }
-            
-            this.set('currentStreak', streak);
-            this.set('lastStreakDate', today);
+        const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const met = (key) => this.checkStreakRequirements(calorieGoal, key).allMet;
+
+        // Current streak
+        const cursor = new Date();
+        let current = 0;
+        if (met(dayKey(cursor))) current++;
+        cursor.setDate(cursor.getDate() - 1);
+        while (met(dayKey(cursor))) {
+            current++;
+            cursor.setDate(cursor.getDate() - 1);
         }
-        
-        return {
-            current: streak,
-            best: this.get('bestStreak', 0)
-        };
+
+        // Best streak across all stored days
+        const keys = this.getAllDays().map(d => d.date).sort();
+        let best = 0, run = 0, prev = null;
+        keys.forEach(key => {
+            if (!met(key)) { run = 0; prev = key; return; }
+            const prevDay = new Date(key + 'T00:00');
+            prevDay.setDate(prevDay.getDate() - 1);
+            run = prev === dayKey(prevDay) && run > 0 ? run + 1 : 1;
+            best = Math.max(best, run);
+            prev = key;
+        });
+        best = Math.max(best, current, this.get('bestStreak', 0));
+
+        this.set('currentStreak', current);
+        this.set('bestStreak', best);
+        return { current, best };
     }
 
-    checkStreakRequirements(calorieGoal) {
-        const dailyData = this.getDailyData();
+    checkStreakRequirements(calorieGoal, date = null) {
+        const dailyData = this.getDailyData(date);
         
         const caloriesOk = dailyData.calories > 0 && dailyData.calories <= calorieGoal;
         const waterOk = dailyData.water >= 2000;
